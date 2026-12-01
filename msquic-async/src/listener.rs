@@ -34,6 +34,26 @@ impl Listener {
         registration: &Registration,
         configuration: msquic::Configuration,
     ) -> Result<Self, ListenError> {
+        Self::new_common(registration, configuration, false)
+    }
+
+    /// Create a new QMUX listener.
+    ///
+    /// Only available with the `msquic-seera` backend, which is the only one
+    /// that exposes `ListenerOpenQmux`.
+    #[cfg(feature = "msquic-seera")]
+    pub fn new_qmux(
+        registration: &Registration,
+        configuration: msquic::Configuration,
+    ) -> Result<Self, ListenError> {
+        Self::new_common(registration, configuration, true)
+    }
+
+    fn new_common(
+        registration: &Registration,
+        configuration: msquic::Configuration,
+        #[cfg_attr(not(feature = "msquic-seera"), allow(unused_variables))] is_qmux: bool,
+    ) -> Result<Self, ListenError> {
         let inner = Arc::new(ListenerInner::new(
             configuration,
             registration.state().clone(),
@@ -43,15 +63,38 @@ impl Listener {
         // rundown before it returns. If `open` fails, this guard drops and
         // releases the reservation.
         let guard = RundownGuard::new(registration.state().clone());
-        let msquic_listener = msquic::Listener::open(registration.raw(), move |_, ev| match ev {
+        // `is_qmux` can only be true on the seera backend: `new_qmux` is gated
+        // on it, so the other backends never reach the QMUX branch.
+        #[cfg(feature = "msquic-seera")]
+        let open_result = if is_qmux {
+            msquic::Listener::open_qmux(registration.raw(), move |_, ev| match ev {
+                msquic::ListenerEvent::NewConnection { info, connection } => {
+                    inner_in_ev.handle_event_new_connection(info, connection)
+                }
+                msquic::ListenerEvent::StopComplete {
+                    app_close_in_progress,
+                } => inner_in_ev.handle_event_stop_complete(app_close_in_progress),
+            })
+        } else {
+            msquic::Listener::open(registration.raw(), move |_, ev| match ev {
+                msquic::ListenerEvent::NewConnection { info, connection } => {
+                    inner_in_ev.handle_event_new_connection(info, connection)
+                }
+                msquic::ListenerEvent::StopComplete {
+                    app_close_in_progress,
+                } => inner_in_ev.handle_event_stop_complete(app_close_in_progress),
+            })
+        };
+        #[cfg(not(feature = "msquic-seera"))]
+        let open_result = msquic::Listener::open(registration.raw(), move |_, ev| match ev {
             msquic::ListenerEvent::NewConnection { info, connection } => {
                 inner_in_ev.handle_event_new_connection(info, connection)
             }
             msquic::ListenerEvent::StopComplete {
                 app_close_in_progress,
             } => inner_in_ev.handle_event_stop_complete(app_close_in_progress),
-        })
-        .map_err(ListenError::OtherError)?;
+        });
+        let msquic_listener = open_result.map_err(ListenError::OtherError)?;
         trace!("Listener({:p}) new", inner);
         Ok(Self {
             inner,

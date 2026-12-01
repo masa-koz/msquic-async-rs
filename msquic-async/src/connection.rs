@@ -32,6 +32,24 @@ impl Connection {
     ///
     /// The connection is not started until `start` is called.
     pub fn new(registration: &Registration) -> Result<Self, ConnectionError> {
+        Self::new_common(registration, false)
+    }
+
+    /// Create a new QMUX connection.
+    ///
+    /// The connection is not started until `start` is called.
+    ///
+    /// Only available with the `msquic-seera` backend, which is the only one
+    /// that exposes `ConnectionOpenQmux`.
+    #[cfg(feature = "msquic-seera")]
+    pub fn new_qmux(registration: &Registration) -> Result<Self, ConnectionError> {
+        Self::new_common(registration, true)
+    }
+
+    fn new_common(
+        registration: &Registration,
+        #[cfg_attr(not(feature = "msquic-seera"), allow(unused_variables))] is_qmux: bool,
+    ) -> Result<Self, ConnectionError> {
         let inner = Arc::new(ConnectionInner::new(
             ConnectionState::Open,
             None,
@@ -44,10 +62,23 @@ impl Connection {
         // in which a live native handle is untracked. If `open` fails, this
         // guard drops and releases the reservation.
         let guard = RundownGuard::new(registration.state().clone());
-        let msquic_conn = msquic::Connection::open(registration.raw(), move |conn_ref, ev| {
+        // `is_qmux` can only be true on the seera backend: `new_qmux` is gated
+        // on it, so the other backends never reach the QMUX branch.
+        #[cfg(feature = "msquic-seera")]
+        let open_result = if is_qmux {
+            msquic::Connection::open_qmux(registration.raw(), move |conn_ref, ev| {
+                inner_in_ev.callback_handler_impl(conn_ref, ev)
+            })
+        } else {
+            msquic::Connection::open(registration.raw(), move |conn_ref, ev| {
+                inner_in_ev.callback_handler_impl(conn_ref, ev)
+            })
+        };
+        #[cfg(not(feature = "msquic-seera"))]
+        let open_result = msquic::Connection::open(registration.raw(), move |conn_ref, ev| {
             inner_in_ev.callback_handler_impl(conn_ref, ev)
-        })
-        .map_err(ConnectionError::OtherError)?;
+        });
+        let msquic_conn = open_result.map_err(ConnectionError::OtherError)?;
         let instance = Arc::new(ConnectionInstance {
             inner,
             msquic_conn,
@@ -71,7 +102,7 @@ impl Connection {
         #[cfg(feature = "msquic-2-5")]
         let msquic_conn = unsafe { msquic::Connection::from_raw(handle) };
         let inner = Arc::new(ConnectionInner::new(
-            ConnectionState::Connected,
+            ConnectionState::Connecting,
             tls_secrets,
             sslkeylog_file,
             guard.state().clone(),
@@ -109,7 +140,7 @@ impl Connection {
     }
 
     /// Poll to start the connection.
-    fn poll_start(
+    pub fn poll_start(
         &self,
         cx: &mut Context<'_>,
         configuration: &msquic::Configuration,
@@ -124,6 +155,25 @@ impl Connection {
                     .start(configuration, host, port)
                     .map_err(StartError::OtherError)?;
                 exclusive.state = ConnectionState::Connecting;
+            }
+            ConnectionState::Connecting => {}
+            ConnectionState::Connected => return Poll::Ready(Ok(())),
+            ConnectionState::Shutdown | ConnectionState::ShutdownComplete => {
+                return Poll::Ready(Err(StartError::ConnectionLost(
+                    exclusive.error.as_ref().expect("error").clone(),
+                )));
+            }
+        }
+        register_waker(&mut exclusive.start_waiters, cx);
+        Poll::Pending
+    }
+
+    /// Poll to wait connection started. Mainly used for connections created by peer.
+    pub fn poll_wait_start(&self, cx: &mut Context<'_>) -> Poll<Result<(), StartError>> {
+        let mut exclusive = self.0.exclusive.lock().unwrap();
+        match exclusive.state {
+            ConnectionState::Open => {
+                return Poll::Ready(Err(StartError::ConnectionNotStarted));
             }
             ConnectionState::Connecting => {}
             ConnectionState::Connected => return Poll::Ready(Ok(())),
@@ -1127,6 +1177,52 @@ impl Connection {
         exclusive.sslkeylog_file = Some(file);
         Ok(())
     }
+
+    /// Send a TLS resumption ticket to the peer.
+    ///
+    /// Only available with the `msquic-seera` backend, which is the only one
+    /// that exposes `ConnectionSendResumptionTicket`.
+    #[cfg(feature = "msquic-seera")]
+    pub fn send_resumption_ticket(
+        &self,
+        is_final: bool,
+        resumption_app_data: Option<&[u8]>,
+    ) -> Result<(), ConnectionError> {
+        let exclusive = self.0.exclusive.lock().unwrap();
+        match exclusive.state {
+            ConnectionState::Open | ConnectionState::Connecting => {
+                return Err(ConnectionError::ConnectionNotStarted);
+            }
+            ConnectionState::Connected => {}
+            ConnectionState::Shutdown | ConnectionState::ShutdownComplete => {
+                return Err(exclusive.error.as_ref().expect("error").clone());
+            }
+        }
+        self.0
+            .msquic_conn
+            .send_resumption_ticket(
+                if is_final {
+                    msquic::ConnectionSendResumptionFlags::FINAL
+                } else {
+                    msquic::ConnectionSendResumptionFlags::NONE
+                },
+                resumption_app_data,
+            )
+            .map_err(ConnectionError::OtherError)
+    }
+
+    /// Set the resumption ticket for the connection.
+    pub fn set_resumption_ticket(&self, resumption_ticket: &[u8]) -> Result<(), ConnectionError> {
+        unsafe {
+            msquic::Api::set_param(
+                self.0.msquic_conn.as_raw(),
+                msquic::ffi::QUIC_PARAM_CONN_RESUMPTION_TICKET,
+                resumption_ticket.len() as u32,
+                resumption_ticket.as_ptr() as *const _,
+            )
+        }
+        .map_err(ConnectionError::OtherError)
+    }
 }
 
 struct ConnectionInstance {
@@ -1631,6 +1727,24 @@ impl ConnectionInner {
         Ok(())
     }
 
+    fn handle_event_resumption_ticket_received(
+        &self,
+        _resumption_ticket: &[u8],
+    ) -> Result<(), msquic::Status> {
+        trace!("ConnectionInner({:p}) Resumption ticket received", self);
+        let mut exclusive = self.exclusive.lock().unwrap();
+        exclusive
+            .events
+            .push_back(ConnectionEvent::ResumptionTicketReceived {
+                resumption_ticket: _resumption_ticket.to_vec(),
+            });
+        exclusive
+            .event_waiters
+            .drain(..)
+            .for_each(|waker| waker.wake());
+        Ok(())
+    }
+
     #[cfg(feature = "msquic-seera")]
     fn handle_event_local_addresses_changed(
         &self,
@@ -1949,6 +2063,9 @@ impl ConnectionInner {
                 client_context,
                 state,
             } => self.handle_event_datagram_send_state_changed(client_context, state),
+            msquic::ConnectionEvent::ResumptionTicketReceived { resumption_ticket } => {
+                self.handle_event_resumption_ticket_received(resumption_ticket)
+            }
             #[cfg(feature = "msquic-seera")]
             msquic::ConnectionEvent::NotifyObservedAddress {
                 local_address,
@@ -2296,6 +2413,8 @@ pub enum ConnectionEvent {
     },
     /// A remote address has been removed.
     NotifyRemoteAddressRemoved { sequence_number: u64 },
+    /// Resumption ticket has been received from the peer.
+    ResumptionTicketReceived { resumption_ticket: Vec<u8> },
     /// A path has been added to the connection.
     ///
     /// Indicated when a path completes validation while multipath is
@@ -2372,6 +2491,8 @@ pub enum ConnectionEvent {
 /// Errors that can occur when managing a connection.
 #[derive(Debug, Error, Clone)]
 pub enum ConnectionError {
+    #[error("connection not started yet")]
+    ConnectionNotStarted,
     #[error("connection shutdown by transport: status {0:?}, error 0x{1:x}")]
     ShutdownByTransport(msquic::Status, u64),
     #[error("connection shutdown by peer: error 0x{0:x}")]
@@ -2415,6 +2536,8 @@ pub enum DgramSendError {
 /// Errors that can occur when starting a connection.
 #[derive(Debug, Error, Clone)]
 pub enum StartError {
+    #[error("connection not started yet")]
+    ConnectionNotStarted,
     #[error("connection lost")]
     ConnectionLost(#[from] ConnectionError),
     #[error("other error: status {0:?}")]
