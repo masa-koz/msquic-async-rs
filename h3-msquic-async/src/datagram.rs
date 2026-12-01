@@ -111,6 +111,11 @@ fn convert_h3_error_to_datagram_error(
         h3::quic::ConnectionErrorIncoming::ApplicationClose { error_code } => {
             ConnectionErrorIncoming::ApplicationClose { error_code }
         }
+        // New in h3 0.0.9: a close by the peer at the transport layer, whose code
+        // is a QUIC transport error rather than an HTTP/3 one.
+        h3::quic::ConnectionErrorIncoming::ConnectionClosed { error_code } => {
+            ConnectionErrorIncoming::ConnectionClosed { error_code }
+        }
         h3::quic::ConnectionErrorIncoming::Timeout => h3_datagram::ConnectionErrorIncoming::Timeout,
         h3::quic::ConnectionErrorIncoming::InternalError(err) => {
             ConnectionErrorIncoming::InternalError(err)

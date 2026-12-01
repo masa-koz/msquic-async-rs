@@ -96,6 +96,14 @@ jobs:
         with:
           command: clippy
           args: --all-targets -- -D warnings
+      # The datagram feature is off by default, so the workspace lint above
+      # never compiled it -- which is how h3 0.0.9 adding a ConnectionErrorIncoming
+      # variant got as far as it did.
+      - name: cargo clippy -p h3-msquic-async --features datagram
+        uses: actions-rs/cargo@v1
+        with:
+          command: clippy
+          args: -p h3-msquic-async --features datagram --all-targets -- -D warnings
 
   msrv:
     name: Check MSRV

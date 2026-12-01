@@ -33,13 +33,13 @@ openssl-external = ["msquic-async/openssl-external"]
 msquic-seera-openssl-external = ["msquic-async/msquic-seera-openssl-external"]
 
 tracing = ["dep:tracing"]
-datagram = ["dep:h3-datagram"]
+datagram = ["dep:seera-h3-datagram"]
 
 [dependencies]
 bytes = { workspace = true }
 futures = { workspace = true }
-h3 = { workspace = true }
-h3-datagram = { workspace = true, optional = true }
+seera-h3 = { workspace = true }
+seera-h3-datagram = { workspace = true, optional = true }
 msquic-async = { workspace = true, features = ["tokio"] }
 tokio = { workspace = true, features = ["io-util"] }
 tokio-util = { workspace = true }
