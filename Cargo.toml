@@ -16,7 +16,13 @@ seera-h3-datagram = "0.0.3-p1"
 hex = "0.4"
 http = "1"
 libc = "0.2.153"
-msquic = { version = "2.7.0-beta", path = "./msquic" }
+# The fork is published as `masakoz-msquic` -- the name `msquic` on crates.io is
+# Microsoft's -- and renamed back here, so every `msquic::` path in the sources
+# stays as it was. The published requirement names a crate that exists, which
+# the path dependency on the submodule could not: crates.io has no `msquic`
+# newer than 2.5.1-beta, and cargo will not match a 2.7.0-beta prerelease
+# against a requirement that does not spell it out.
+msquic = { package = "masakoz-msquic", version = "2.7.0-beta", path = "./msquic" }
 msquic-v2-5 = { package = "msquic", version = "2.5.1-beta" }
 seera-msquic = { version = "2.7.0-beta", path = "./seera-msquic" }
 msquic-async = { version = "0.6.0", path = "./msquic-async", default-features = false }
