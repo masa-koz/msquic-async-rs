@@ -569,6 +569,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad"
 
 [[package]]
+name = "masakoz-msquic"
+version = "2.7.0-beta"
+dependencies = [
+ "bindgen",
+ "bitflags",
+ "c-types 6.0.0",
+ "cmake",
+ "dtor 1.0.5",
+ "libc",
+ "socket2 0.6.4",
+]
+
+[[package]]
 name = "matchers"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -615,19 +628,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "msquic"
-version = "2.7.0-beta"
-dependencies = [
- "bindgen",
- "bitflags",
- "c-types 6.0.0",
- "cmake",
- "dtor 1.0.5",
- "libc",
- "socket2 0.6.4",
-]
-
-[[package]]
 name = "msquic-async"
 version = "0.6.0"
 dependencies = [
@@ -638,8 +638,8 @@ dependencies = [
  "futures-io",
  "hex",
  "libc",
- "msquic 2.5.1-beta",
- "msquic 2.7.0-beta",
+ "masakoz-msquic",
+ "msquic",
  "rangemap",
  "schannel",
  "seera-msquic",
