@@ -472,31 +472,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0cc23270f6e1808e30a928bdc84dea0b9b4136a8bc82338574f23baf47bbd280"
 
 [[package]]
-name = "h3"
-version = "0.0.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10872b55cfb02a821b69dc7cf8dc6a71d6af25eb9a79662bec4a9d016056b3be"
-dependencies = [
- "bytes",
- "fastrand",
- "futures-util",
- "http",
- "pin-project-lite",
- "tokio",
-]
-
-[[package]]
-name = "h3-datagram"
-version = "0.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d2c9f77921668673721ae40f17c729fc48b9e38a663858097cea547484fdf0f"
-dependencies = [
- "bytes",
- "h3",
- "pin-project-lite",
-]
-
-[[package]]
 name = "h3-msquic-async"
 version = "0.4.0"
 dependencies = [
@@ -504,11 +479,11 @@ dependencies = [
  "argh",
  "bytes",
  "futures",
- "h3",
- "h3-datagram",
  "http",
  "msquic-async",
  "schannel",
+ "seera-h3",
+ "seera-h3-datagram",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -906,6 +881,30 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "seera-h3"
+version = "0.0.9-p1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8ce15082b70ed76a84fb4b0d5515d099b99794b76fe31162f803e122cf13ecc3"
+dependencies = [
+ "bytes",
+ "fastrand",
+ "futures-util",
+ "http",
+ "pin-project-lite",
+ "tokio",
+]
+
+[[package]]
+name = "seera-h3-datagram"
+version = "0.0.3-p1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1bab8e252c85c31b3758c1c99d6c9c489628415e8001a84bc05898c867dc8c38"
+dependencies = [
+ "bytes",
+ "seera-h3",
+]
 
 [[package]]
 name = "seera-msquic"
