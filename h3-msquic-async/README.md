@@ -10,13 +10,13 @@ requires the cmake command to be available during the build process.
 ### Windows, Linux, MacOS
 Add h3-msquic-async in dependencies of your Cargo.toml.
 ```toml
-h3-msquic-async = { version = "0.3.0" }
+h3-msquic-async = { version = "0.5.0" }
 ```
 
 If you use SEERA MsQuic for the backend, please specify `msquic-seera` feature with
 `default-features = false`.
 ```toml
-h3-msquic-async = { version = "0.3.0", default-features = false, features = ["msquic-seera"] }
+h3-msquic-async = { version = "0.5.0", default-features = false, features = ["msquic-seera"] }
 ```
 
 
