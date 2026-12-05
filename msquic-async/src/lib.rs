@@ -18,7 +18,7 @@ pub use seera_msquic as msquic;
 pub use buffer::StreamRecvBuffer;
 pub use connection::{
     AcceptInboundStream, AcceptInboundUniStream, Connection, ConnectionError, ConnectionEvent,
-    DgramReceiveError, DgramSendError, EventError, LostPath, OpenOutboundStream,
+    DgramReceiveError, DgramSendError, EventError, HandshakeInfo, LostPath, OpenOutboundStream,
     ShutdownError as ConnectionShutdownError, StartError as ConnectionStartError,
 };
 #[cfg(feature = "msquic-seera")]

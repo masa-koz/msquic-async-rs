@@ -1390,10 +1390,16 @@ impl ConnectionInner {
 
     fn handle_event_connected(
         &self,
+        connection: msquic::ConnectionRef,
         _session_resumed: bool,
         _negotiated_alpn: &[u8],
     ) -> Result<(), msquic::Status> {
         trace!("ConnectionInner({:p}) Connected", self);
+
+        // Read before taking the lock. This runs inside MsQuic's callback,
+        // where a GetParam is answered inline, and nothing good comes of
+        // calling into MsQuic while holding a lock its next callback wants.
+        let handshake_info = handshake_info(&connection);
 
         let mut exclusive = self.exclusive.lock_poison_tolerant();
         match (
@@ -1469,6 +1475,15 @@ impl ConnectionInner {
             .start_waiters
             .drain(..)
             .for_each(|waker| waker.wake());
+        if let Some(info) = handshake_info {
+            exclusive
+                .events
+                .push_back(ConnectionEvent::TlsHandshakeInfo { info });
+            exclusive
+                .event_waiters
+                .drain(..)
+                .for_each(|waker| waker.wake());
+        }
         Ok(())
     }
 
@@ -2011,7 +2026,7 @@ impl ConnectionInner {
 
     fn dispatch_event(
         &self,
-        _connection: msquic::ConnectionRef,
+        connection: msquic::ConnectionRef,
         ev: msquic::ConnectionEvent,
     ) -> Result<(), msquic::Status> {
         match ev {
@@ -2029,7 +2044,7 @@ impl ConnectionInner {
             msquic::ConnectionEvent::Connected {
                 session_resumed,
                 negotiated_alpn,
-            } => self.handle_event_connected(session_resumed, negotiated_alpn),
+            } => self.handle_event_connected(connection, session_resumed, negotiated_alpn),
             msquic::ConnectionEvent::ShutdownInitiatedByTransport { status, error_code } => {
                 self.handle_event_shutdown_initiated_by_transport(status, error_code)
             }
@@ -2326,6 +2341,108 @@ unsafe fn local_address_policies(buffer: &[u64], length: usize) -> Vec<LocalAddr
     out
 }
 
+/// Reads `QUIC_PARAM_TLS_HANDSHAKE_INFO` off a connection that has just
+/// finished its handshake.
+///
+/// Returns `None` if MsQuic refuses the parameter, which it should not once the
+/// connection is connected; the event is then not raised rather than raised with
+/// nothing in it.
+// The `as u32` casts below are not redundant, whatever clippy sees on the
+// platform it happens to run on: bindgen types a C enum as `c_uint` on Linux
+// and `c_int` on Windows, so one of the two needs the cast and the other calls
+// it unnecessary. Keeping them is what makes the file compile on both.
+#[allow(clippy::unnecessary_cast)]
+fn handshake_info(connection: &msquic::ConnectionRef) -> Option<HandshakeInfo> {
+    // SAFETY: the handle is MsQuic's own and valid for the callback this runs
+    // in, and is used only for the GetParam below. `get_param_auto` sizes the
+    // buffer from the type, which is the struct the parameter writes.
+    let info = unsafe {
+        msquic::Api::get_param_auto::<msquic::ffi::QUIC_HANDSHAKE_INFO>(
+            connection.as_raw(),
+            msquic::ffi::QUIC_PARAM_TLS_HANDSHAKE_INFO,
+        )
+    };
+    match info {
+        Ok(info) => Some(HandshakeInfo {
+            // Each of these is a C enum, which bindgen gives an integer type
+            // that differs by platform -- `c_uint` on Linux, `c_int` on
+            // Windows -- so they are widened here rather than carried as the
+            // ffi alias.
+            tls_protocol_version: info.TlsProtocolVersion as u32,
+            cipher_algorithm: info.CipherAlgorithm as u32,
+            cipher_strength: info.CipherStrength,
+            hash: info.Hash as u32,
+            hash_strength: info.HashStrength,
+            key_exchange_algorithm: info.KeyExchangeAlgorithm as u32,
+            key_exchange_strength: info.KeyExchangeStrength,
+            cipher_suite: info.CipherSuite as u32,
+            tls_group: info.TlsGroup as u32,
+        }),
+        Err(status) => {
+            error!("Reading the TLS handshake info failed: {:?}", status);
+            None
+        }
+    }
+}
+
+/// What TLS negotiated for a connection, as
+/// `QUIC_PARAM_TLS_HANDSHAKE_INFO` reports it.
+///
+/// Carried by [`ConnectionEvent::TlsHandshakeInfo`]. The fields that name an
+/// algorithm hold the value of the matching `QUIC_*` enum; compare them against
+/// the constants in `msquic::ffi`, widening those to `u32` since bindgen's
+/// integer type for a C enum is not the same on every platform:
+///
+/// ```ignore
+/// if info.tls_protocol_version
+///     == msquic::ffi::QUIC_TLS_PROTOCOL_VERSION_QUIC_TLS_PROTOCOL_1_3 as u32
+/// ```
+///
+/// # How much of this the TLS provider fills in
+///
+/// Not all of it, and which parts depends on the provider rather than on the
+/// connection:
+///
+/// - **quictls and OpenSSL** derive everything from the negotiated suite
+///   (`CxPlatMapCipherSuite`), which sets `cipher_algorithm`,
+///   `cipher_strength` and `hash` and deliberately leaves `hash_strength`,
+///   `key_exchange_algorithm` and `key_exchange_strength` at 0. A TLS 1.3
+///   handshake there reports, for example, `cipher_suite` 4866
+///   (`TLS_AES_256_GCM_SHA384`), `cipher_strength` 256, `hash` SHA-384, and
+///   zeros for the three above.
+/// - **Schannel** fills all of them from the connection's own cipher info.
+///
+/// So a 0 in one of those fields means "not reported", not "none negotiated".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HandshakeInfo {
+    /// `QUIC_TLS_PROTOCOL_VERSION`.
+    pub tls_protocol_version: u32,
+    /// `QUIC_CIPHER_ALGORITHM`.
+    pub cipher_algorithm: u32,
+    /// Bits of the cipher, as the TLS provider reports them.
+    pub cipher_strength: i32,
+    /// `QUIC_HASH_ALGORITHM`.
+    pub hash: u32,
+    /// Bits of the hash. 0 on quictls and OpenSSL, which do not report it.
+    pub hash_strength: i32,
+    /// `QUIC_KEY_EXCHANGE_ALGORITHM`. 0 (`NONE`) on quictls and OpenSSL, which
+    /// do not report it.
+    pub key_exchange_algorithm: u32,
+    /// Bits of the key exchange. 0 on quictls and OpenSSL, as above.
+    pub key_exchange_strength: i32,
+    /// `QUIC_CIPHER_SUITE`, the IANA value of the suite that was negotiated.
+    pub cipher_suite: u32,
+    /// `QUIC_TLS_GROUP`, the group the key exchange used, where the TLS
+    /// provider reports one.
+    ///
+    /// Zero where it does not: the OpenSSL backend never fills this field, and
+    /// quictls only does so when built against OpenSSL 3
+    /// (`tls_quictls.c`, under `IS_OPENSSL_3`). Schannel fills it from the
+    /// cipher info. So treat 0 as "not reported" rather than as a group.
+    pub tls_group: u32,
+}
+
 /// A path of this connection whose local address the host no longer has.
 ///
 /// Carried by [`ConnectionEvent::LocalAddressesChanged`], in the form
@@ -2345,6 +2462,18 @@ pub struct LostPath {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ConnectionEvent {
+    /// The handshake finished, and this is what TLS negotiated for it.
+    ///
+    /// Raised once per connection, when it becomes connected, from
+    /// `QUIC_PARAM_TLS_HANDSHAKE_INFO`. A client sees it after
+    /// [`Connection::start()`] completes and a server after
+    /// `poll_wait_start()`, so a [`Connection::poll_event()`] from either side
+    /// finds it waiting.
+    TlsHandshakeInfo {
+        /// The negotiated protocol version, cipher suite, hash, key exchange
+        /// and group.
+        info: HandshakeInfo,
+    },
     /// The host's set of local addresses changed.
     ///
     /// Only raised while the connection is in `msquic::AddAddressMode::Manual`,
