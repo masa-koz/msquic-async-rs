@@ -1,5 +1,7 @@
-# cargo-deny configuration. Run `cargo deny check` to apply it; CI runs the
-# same command on every push and pull request.
+# cargo-deny configuration. Run `cargo deny check` to apply it. CI runs the
+# same command on every push and pull request, and weekly on `main` -- the
+# weekly run is the one that catches an advisory or a yank appearing against a
+# tree that has not changed.
 
 [graph]
 # Every feature, because the backends are selected by feature and each pulls a
@@ -21,6 +23,13 @@ version = 2
 yanked = "deny"
 # Nothing is waived. An entry here needs a reason and a link next to it.
 ignore = []
+# Set rather than inherited, because the default is stricter than is useful
+# here: an "unmaintained" advisory is informational, and one against a crate
+# buried in bindgen's or tokio's tree cannot be acted on from this repository,
+# so treating it as an error would block every unrelated pull request.
+# `workspace` keeps the ones that can be acted on -- a direct dependency of a
+# workspace member -- as errors, and `ignore` above stays empty for them.
+unmaintained = "workspace"
 
 [licenses]
 version = 2

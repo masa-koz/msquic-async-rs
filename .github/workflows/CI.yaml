@@ -124,22 +124,29 @@ jobs:
   deny:
     name: Check dependencies
     runs-on: ubuntu-latest
-    # Nothing is compiled here -- cargo-deny reads the manifests and the
+    # No Rust is compiled here -- cargo-deny reads the manifests and the
     # lockfile -- so this needs neither a toolchain nor the cmake preparation
-    # the other jobs do, and finishes in under a minute. The submodules are
-    # still required, because the workspace reaches `msquic` and `seera-msquic`
-    # by path and `cargo metadata` cannot resolve without their manifests.
+    # the other jobs do. Not instant even so: the action is Dockerfile-based,
+    # so the runner builds its image first, and the two MsQuic submodules are
+    # still cloned. They are not optional, because the workspace reaches
+    # `msquic` and `seera-msquic` by path and `cargo metadata` cannot resolve
+    # without their manifests.
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
         with:
           submodules: true
-      # `check` with no argument runs all four checks, which is also what
-      # `cargo deny check` does locally. `deny.toml` sets `all-features`, so
-      # there is no flag here that has to be kept in step with it.
+      # `check` with no argument runs all four checks. `arguments` is cleared
+      # because the action defaults it to `--all-features` and passes it ahead
+      # of the command, where it would win over a narrower setting in
+      # `deny.toml`; cleared, the config decides the feature set and this
+      # container runs what `cargo deny check` runs locally. The entrypoint
+      # expands its arguments unquoted, so the empty value disappears rather
+      # than arriving as an empty argument.
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           command: check
+          arguments: ""
 
   msrv:
     if: github.event_name != 'schedule'
