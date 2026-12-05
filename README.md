@@ -11,13 +11,13 @@ Note that MsQuic, which is used to implement QUIC, needs to be built and linked.
 ### Windows, Linux, MacOS
 Add msquic-async in dependencies of your Cargo.toml.
 ```toml
-msquic-async = { version = "0.6.0" }
+msquic-async = { version = "0.6.1" }
 ```
 
 If you use SEERA MsQuic for the backend, please specify `msquic-seera` feature with
 `default-features = false`.
 ```toml
-msquic-async = { version = "0.6.0", default-features = false, features = ["tokio", "msquic-seera"] }
+msquic-async = { version = "0.6.1", default-features = false, features = ["tokio", "msquic-seera"] }
 ```
 
 The [examples](https://github.com/masa-koz/msquic-async-rs/tree/main/msquic-async/examples) directory can help get started.
