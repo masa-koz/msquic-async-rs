@@ -3264,3 +3264,88 @@ async fn test_local_address_policy_limit() {
         assert_eq!(policy.prefix_length, 16);
     }
 }
+
+/// Test for [`crate::ConnectionEvent::TlsHandshakeInfo`].
+///
+/// Both ends raise it: the client when `start()` completes, the server once the
+/// handshake it accepted is done. What TLS negotiated is the TLS provider's
+/// choice, so the assertions pin what is true of any successful QUIC handshake
+/// — TLS 1.3, some cipher suite, and the fields derived from it — rather than
+/// the particular suite this build happens to pick.
+///
+/// What is not asserted is what the provider does not report. `tls_group` is
+/// filled only by schannel and by quictls built against OpenSSL 3, and
+/// `hash_strength`, `key_exchange_algorithm` and `key_exchange_strength` are
+/// set to 0 by `CxPlatMapCipherSuite`, which derives the rest from the suite.
+/// On quictls this test sees suite 4866, cipher strength 256, SHA-384, and
+/// zeros for those four.
+// The `as u32` on the ffi constant below is needed on Windows, where bindgen
+// types the C enum as `c_int`, and redundant on Linux, where it is `c_uint` --
+// the same reason `handshake_info()` carries this allow.
+#[allow(clippy::unnecessary_cast)]
+#[test(tokio::test)]
+async fn test_tls_handshake_info_event() {
+    use crate::ConnectionEvent;
+
+    let registration = crate::Registration::new(&msquic::RegistrationConfig::default()).unwrap();
+    let listener = new_server(
+        &registration,
+        &msquic::Settings::new().set_IdleTimeoutMs(10000),
+    )
+    .unwrap();
+    let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+    listener
+        .start(&[msquic::BufferRef::from("test")], Some(addr))
+        .expect("listener start");
+    let server_addr = listener.local_addr().expect("listener local_addr");
+
+    let client_config = new_client_config(
+        &registration,
+        &msquic::Settings::new().set_IdleTimeoutMs(10000),
+    )
+    .unwrap();
+    let conn = Connection::new(&registration).unwrap();
+    let host = format!("{}", server_addr.ip());
+    let (started, accepted) = timeout(Duration::from_secs(10), async {
+        tokio::join!(
+            conn.start(&client_config, &host, server_addr.port()),
+            listener.accept(),
+        )
+    })
+    .await
+    .expect("the connection was not established before the timeout");
+    started.expect("connection start");
+    let server_conn = accepted.expect("accept");
+
+    // The server's connection is handed over before its handshake finishes.
+    timeout(
+        Duration::from_secs(10),
+        poll_fn(|cx| server_conn.poll_wait_start(cx)),
+    )
+    .await
+    .expect("the server handshake did not finish before the timeout")
+    .expect("wait start");
+
+    for (side, conn) in [("client", &conn), ("server", &server_conn)] {
+        let info = timeout(Duration::from_secs(2), async {
+            loop {
+                match poll_fn(|cx| conn.poll_event(cx)).await.expect("poll_event") {
+                    ConnectionEvent::TlsHandshakeInfo { info } => return info,
+                    _ => continue,
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{side} never reported its handshake info"));
+
+        assert_eq!(
+            info.tls_protocol_version,
+            msquic::ffi::QUIC_TLS_PROTOCOL_VERSION_QUIC_TLS_PROTOCOL_1_3 as u32,
+            "{side}: QUIC always negotiates TLS 1.3"
+        );
+        assert_ne!(info.cipher_suite, 0, "{side}: a suite was negotiated");
+        assert_ne!(info.cipher_algorithm, 0, "{side}: derived from the suite");
+        assert_ne!(info.hash, 0, "{side}: derived from the suite");
+        assert!(info.cipher_strength > 0, "{side}: derived from the suite");
+    }
+}
