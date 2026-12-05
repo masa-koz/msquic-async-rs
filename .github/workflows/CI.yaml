@@ -10,6 +10,13 @@ on:
     branches:
     - main
     - release/*
+  # Weekly, for `deny` alone: an advisory or a yank can appear against a
+  # dependency without anything in this repository changing, which is exactly
+  # how RUSTSEC-2026-0386 reached a published `Cargo.lock`. A scheduled run
+  # fires on the default branch only, and GitHub disables it after 60 days with
+  # no activity in the repository, so a quiet repository needs it re-enabled.
+  schedule:
+    - cron: '17 6 * * 1'
 
 permissions: read-all
 
@@ -23,13 +30,20 @@ env:
   toolchain_fuzz: nightly-2024-12-11
 
 jobs:
+  # Every job but `deny` is skipped on the scheduled run. The weekly trigger
+  # exists to re-check the advisory database, and the rest of this workflow
+  # builds MsQuic with cmake on three platforms, which is not worth repeating
+  # against an unchanged tree. `ci-pass` is skipped with them: it gates pull
+  # requests, and there is nothing to gate here.
   ci-pass:
+    if: github.event_name != 'schedule'
     name: CI is green
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs:
       - style
       - lint
+      - deny
       - msrv
       - msrv_h3_msquic
       - test
@@ -38,6 +52,7 @@ jobs:
       - run: exit 0
 
   style:
+    if: github.event_name != 'schedule'
     name: Check Style
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -68,6 +83,7 @@ jobs:
           args: -p msquic-async -p h3-msquic-async -- --check
 
   lint:
+    if: github.event_name != 'schedule'
     name: Lint
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -105,7 +121,35 @@ jobs:
           command: clippy
           args: -p h3-msquic-async --features datagram --all-targets -- -D warnings
 
+  deny:
+    name: Check dependencies
+    runs-on: ubuntu-latest
+    # No Rust is compiled here -- cargo-deny reads the manifests and the
+    # lockfile -- so this needs neither a toolchain nor the cmake preparation
+    # the other jobs do. Not instant even so: the action is Dockerfile-based,
+    # so the runner builds its image first, and the two MsQuic submodules are
+    # still cloned. They are not optional, because the workspace reaches
+    # `msquic` and `seera-msquic` by path and `cargo metadata` cannot resolve
+    # without their manifests.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@1af3b93b6815bc44a9784bd300feb67ff0d1eeb3
+        with:
+          submodules: true
+      # `check` with no argument runs all four checks. `arguments` is cleared
+      # because the action defaults it to `--all-features` and passes it ahead
+      # of the command, where it would win over a narrower setting in
+      # `deny.toml`; cleared, the config decides the feature set and this
+      # container runs what `cargo deny check` runs locally. The entrypoint
+      # expands its arguments unquoted, so the empty value disappears rather
+      # than arriving as an empty argument.
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
+          arguments: ""
+
   msrv:
+    if: github.event_name != 'schedule'
     name: Check MSRV
     needs: [style]
     runs-on: ubuntu-latest
@@ -136,6 +180,7 @@ jobs:
           args: -p msquic-async
 
   msrv_h3_msquic:
+    if: github.event_name != 'schedule'
     name: Check MSRV of `h3-msquic-async`
     needs: [style]
     runs-on: ubuntu-latest
@@ -166,6 +211,7 @@ jobs:
           args: -p h3-msquic-async
 
   test:
+    if: github.event_name != 'schedule'
     needs: [style]
     strategy:
       fail-fast: false
@@ -234,6 +280,7 @@ jobs:
           args: -p msquic-async ${{ matrix.vec.features }}
 
   doc:
+    if: github.event_name != 'schedule'
     name: Build docs
     needs: [style]
     runs-on: ubuntu-latest
