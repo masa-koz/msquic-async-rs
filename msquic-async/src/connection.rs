@@ -2465,10 +2465,16 @@ pub enum ConnectionEvent {
     /// The handshake finished, and this is what TLS negotiated for it.
     ///
     /// Raised once per connection, when it becomes connected, from
-    /// `QUIC_PARAM_TLS_HANDSHAKE_INFO`. A client sees it after
-    /// [`Connection::start()`] completes and a server after
-    /// `poll_wait_start()`, so a [`Connection::poll_event()`] from either side
-    /// finds it waiting.
+    /// `QUIC_PARAM_TLS_HANDSHAKE_INFO`. It is queued rather than delivered, so
+    /// it is waiting for the first [`Connection::poll_event()`] a client makes
+    /// after [`Connection::start()`] completes, or a server after
+    /// `poll_wait_start()`.
+    ///
+    /// Not guaranteed, though: like every queued event it is lost if the
+    /// connection reaches shutdown first, because
+    /// [`Connection::poll_event()`] then reports the loss instead of draining
+    /// what is still queued. A peer that closes the connection immediately
+    /// after the handshake can take this event with it.
     TlsHandshakeInfo {
         /// The negotiated protocol version, cipher suite, hash, key exchange
         /// and group.
