@@ -1,0 +1,59 @@
+# cargo-deny configuration. Run `cargo deny check` to apply it; CI runs the
+# same command on every push and pull request.
+
+[graph]
+# Every feature, because the backends are selected by feature and each pulls a
+# different MsQuic crate: `msquic-latest` (masakoz-msquic), `msquic-2-5`
+# (msquic from crates.io) and `msquic-seera` (seera-msquic). A default-feature
+# graph would check one of the three. `h3-msquic-async`'s `datagram` is off by
+# default too, and it is what dragged in an h3 change nobody noticed (#126).
+all-features = true
+# Left empty on purpose, which means "all targets". Narrowing it to the three
+# platforms supported here would stop checking the Windows crates on a Linux
+# runner, and the licenses of a crate are a property of the crate rather than
+# of the host it builds on.
+targets = []
+
+[advisories]
+version = 2
+# A yanked dependency is a problem to fix, not to notice: the lockfile pins it,
+# so a fresh build keeps using it. `cargo update -p <crate>` is usually enough.
+yanked = "deny"
+# Nothing is waived. An entry here needs a reason and a link next to it.
+ignore = []
+
+[licenses]
+version = 2
+# What the dependency graph actually carries today, all permissive and all
+# compatible with this workspace being MIT. A new license arriving is something
+# to look at rather than to allow by default, which is why this is a list and
+# not a category.
+allow = [
+    "MIT",                            # this workspace and most of the graph
+    "Apache-2.0",                     # the usual MIT/Apache-2.0 dual licensing
+    "Apache-2.0 WITH LLVM-exception", # wasi
+    "BSD-3-Clause",                   # bindgen
+    "ISC",                            # libloading
+    "Unicode-3.0",                    # unicode-ident
+    "Unlicense",                      # memchr, which is Unlicense OR MIT
+]
+# The default (0.8) accepts a fuzzier match against a known license text than
+# is comfortable for a decision about licensing.
+confidence-threshold = 0.93
+
+[bans]
+# A warning, not an error. Every duplicate reported today -- c-types, dtor,
+# socket2, syn and windows-sys -- is two transitive dependencies disagreeing
+# about a version, which this workspace cannot resolve by itself, so denying it
+# would mean a skip list that has to be groomed on every dependency bump. Worth
+# seeing in the log, not worth failing on.
+multiple-versions = "warn"
+# A `*` requirement cannot be published and makes the build depend on whatever
+# is newest at the time.
+wildcards = "deny"
+deny = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
