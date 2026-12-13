@@ -42,7 +42,6 @@ seera-h3 = { workspace = true }
 seera-h3-datagram = { workspace = true, optional = true }
 msquic-async = { workspace = true, features = ["tokio"] }
 tokio = { workspace = true, features = ["io-util"] }
-tokio-util = { workspace = true }
 tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
