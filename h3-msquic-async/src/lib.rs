@@ -1,7 +1,6 @@
 /// This file is based on the `lib.rs` from the `h3-quinn` crate.
 use bytes::Buf;
 use futures::{
-    future::poll_fn,
     ready,
     stream::{self},
     Stream, StreamExt,
@@ -15,7 +14,6 @@ pub use msquic_async::msquic;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{self, Poll};
-use tokio_util::sync::ReusableBoxFuture;
 #[cfg(feature = "tracing")]
 use tracing::instrument;
 
@@ -393,25 +391,12 @@ where
 ///
 /// Implements a [`quic::RecvStream`] backed by a [`msquic_async::ReadStream`].
 pub struct RecvStream {
-    stream: Option<msquic_async::ReadStream>,
-    read_chunk_fut: ReadChunkFuture,
-    /// Read once at construction, because `poll_data()` parks the stream in
-    /// `read_chunk_fut` for as long as a read is in flight, and `recv_id()`
-    /// returns a `StreamId` with no way to say that the stream is not here.
+    stream: msquic_async::ReadStream,
+    /// Read once at construction. `recv_id()` could ask the stream, but
+    /// `ReadStream::id()` does a `GetParam` the first time, and this is called
+    /// per request.
     id: StreamId,
-    /// A `stop_sending()` that arrived while the stream was parked. The stream
-    /// cannot be reached then, so the error code waits here and `poll_data()`
-    /// applies it as soon as the read hands the stream back.
-    pending_stop_sending: Option<u64>,
 }
-
-type ReadChunkFuture = ReusableBoxFuture<
-    'static,
-    (
-        msquic_async::ReadStream,
-        Result<Option<msquic_async::StreamRecvBuffer>, msquic_async::ReadError>,
-    ),
->;
 
 impl RecvStream {
     fn new(stream: msquic_async::ReadStream) -> Self {
@@ -419,17 +404,13 @@ impl RecvStream {
             // Every caller hands over a started stream -- one accepted from
             // the peer, or one whose `open_outbound_stream()` future has
             // completed, which is what starts it -- so the id can be read
-            // here. Reading it here is what lets `recv_id()` answer while the
-            // stream is parked in `read_chunk_fut`.
+            // here.
             id: stream
                 .id()
                 .expect("id")
                 .try_into()
                 .expect("invalid stream id"),
-            stream: Some(stream),
-            // Should only allocate once the first time it's used
-            read_chunk_fut: ReusableBoxFuture::new(async { unreachable!() }),
-            pending_stop_sending: None,
+            stream,
         }
     }
 }
@@ -442,22 +423,7 @@ impl quic::RecvStream for RecvStream {
         &mut self,
         cx: &mut task::Context<'_>,
     ) -> Poll<Result<Option<Self::Buf>, StreamErrorIncoming>> {
-        if let Some(stream) = self.stream.take() {
-            self.read_chunk_fut.set(async move {
-                let chunk = poll_fn(|cx| stream.poll_read_chunk(cx)).await;
-                (stream, chunk)
-            })
-        };
-
-        let (mut stream, chunk) = ready!(self.read_chunk_fut.poll(cx));
-        // The stream is back, so a `stop_sending()` that could not be applied
-        // while it was parked is applied now. This happens before the error
-        // below is propagated, which returns early.
-        if let Some(error_code) = self.pending_stop_sending.take() {
-            stream.abort_read(error_code).ok();
-        }
-        self.stream = Some(stream);
-        let chunk = chunk
+        let chunk = ready!(self.stream.poll_read_chunk(cx))
             .map_err(convert_read_error_to_stream_error)?
             .filter(|x| !x.is_empty() || !x.fin());
         Poll::Ready(Ok(chunk))
@@ -465,14 +431,7 @@ impl quic::RecvStream for RecvStream {
 
     #[cfg_attr(feature = "tracing", instrument(skip_all, level = "trace"))]
     fn stop_sending(&mut self, error_code: u64) {
-        if let Some(stream) = self.stream.as_mut() {
-            stream.abort_read(error_code).ok();
-        } else {
-            // `poll_data()` has a read in flight and is holding the stream, so
-            // remember the request and let it apply the abort when it hands
-            // the stream back. This used to `unwrap()` and panic (#129).
-            self.pending_stop_sending = Some(error_code);
-        }
+        self.stream.abort_read(error_code).ok();
     }
 
     #[cfg_attr(feature = "tracing", instrument(skip_all, level = "trace"))]
@@ -506,25 +465,11 @@ fn convert_read_error_to_stream_error(error: msquic_async::ReadError) -> StreamE
 ///
 /// Implements a [`quic::SendStream`] backed by a [`msquic_async::WriteStream`].
 pub struct SendStream<B: Buf> {
-    stream: Option<msquic_async::WriteStream>,
+    stream: msquic_async::WriteStream,
     writing: Option<WriteBuf<B>>,
-    write_fut: WriteFuture,
-    /// Read once at construction, for the reason given on [`RecvStream::id`]:
-    /// `poll_ready()` parks the stream in `write_fut` while a write is in
-    /// flight, and `send_id()` cannot report that it is not here.
+    /// Read once at construction, for the reason given on [`RecvStream::id`].
     id: StreamId,
-    /// A `reset()` that arrived while the stream was parked, applied by
-    /// `poll_ready()` when the write hands the stream back.
-    pending_reset: Option<u64>,
 }
-
-type WriteFuture = ReusableBoxFuture<
-    'static,
-    (
-        msquic_async::WriteStream,
-        Result<usize, msquic_async::WriteError>,
-    ),
->;
 
 impl<B> SendStream<B>
 where
@@ -538,10 +483,8 @@ where
                 .expect("id")
                 .try_into()
                 .expect("invalid stream id"),
-            stream: Some(stream),
+            stream,
             writing: None,
-            write_fut: ReusableBoxFuture::new(async { unreachable!() }),
-            pending_reset: None,
         }
     }
 }
@@ -554,24 +497,7 @@ where
     fn poll_ready(&mut self, cx: &mut task::Context<'_>) -> Poll<Result<(), StreamErrorIncoming>> {
         if let Some(ref mut data) = self.writing {
             while data.has_remaining() {
-                if let Some(mut stream) = self.stream.take() {
-                    let chunk = data.chunk().to_owned(); // FIXME - avoid copy
-                    self.write_fut.set(async move {
-                        let ret = poll_fn(|cx| stream.poll_write(cx, &chunk, false)).await;
-                        (stream, ret)
-                    });
-                }
-
-                let (mut stream, res) = ready!(self.write_fut.poll(cx));
-                // The stream is back, so a `reset()` that could not be
-                // applied while it was parked is applied now. The loop then
-                // runs on as it did: a write that follows an abort fails and
-                // is reported, which is what a reset stream should do.
-                if let Some(reset_code) = self.pending_reset.take() {
-                    let _ = stream.abort_write(reset_code);
-                }
-                self.stream = Some(stream);
-                match res {
+                match ready!(self.stream.poll_write(cx, data.chunk(), false)) {
                     Ok(cnt) => data.advance(cnt),
                     Err(err) => {
                         return Poll::Ready(Err(convert_write_error_to_stream_error(err)));
@@ -585,27 +511,14 @@ where
 
     #[cfg_attr(feature = "tracing", instrument(skip_all, level = "trace"))]
     fn poll_finish(&mut self, cx: &mut task::Context<'_>) -> Poll<Result<(), StreamErrorIncoming>> {
-        // Unlike `reset()` below, this is not reachable while the stream is
-        // parked: the stream is only in `write_fut` while `self.writing` is
-        // `Some`, which is while `poll_ready()` is returning `Pending`, and h3
-        // waits for that to be `Ready` before it finishes the stream.
         self.stream
-            .as_mut()
-            .unwrap()
             .poll_finish_write(cx)
             .map_err(convert_write_error_to_stream_error)
     }
 
     #[cfg_attr(feature = "tracing", instrument(skip_all, level = "trace"))]
     fn reset(&mut self, reset_code: u64) {
-        if let Some(stream) = self.stream.as_mut() {
-            let _ = stream.abort_write(reset_code);
-        } else {
-            // `poll_ready()` has a write in flight and is holding the stream.
-            // Same shape as `RecvStream::stop_sending`, and the same panic it
-            // used to cause (#129).
-            self.pending_reset = Some(reset_code);
-        }
+        let _ = self.stream.abort_write(reset_code);
     }
 
     #[cfg_attr(feature = "tracing", instrument(skip_all, level = "trace"))]
@@ -647,11 +560,7 @@ where
             panic!("poll_send called while send stream is not ready")
         }
 
-        let res = ready!(self
-            .stream
-            .as_mut()
-            .unwrap()
-            .poll_write(cx, buf.chunk(), false));
+        let res = ready!(self.stream.poll_write(cx, buf.chunk(), false));
         match res {
             Ok(written) => {
                 buf.advance(written);
