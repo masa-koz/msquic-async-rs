@@ -907,7 +907,7 @@ dependencies = [
 
 [[package]]
 name = "seera-msquic"
-version = "2.7.0-beta1"
+version = "2.7.0-beta2"
 dependencies = [
  "bindgen",
  "bitflags",
