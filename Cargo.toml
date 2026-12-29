@@ -24,7 +24,7 @@ libc = "0.2.153"
 # against a requirement that does not spell it out.
 msquic = { package = "masakoz-msquic", version = "2.7.0-beta", path = "./msquic" }
 msquic-v2-5 = { package = "msquic", version = "2.5.1-beta" }
-seera-msquic = { version = "2.7.0-beta2", path = "./seera-msquic" }
+seera-msquic = { version = "2.7.0-beta3", path = "./seera-msquic" }
 msquic-async = { version = "0.6.0", path = "./msquic-async", default-features = false }
 rangemap = "1.5.1"
 schannel = "0.1.27"
